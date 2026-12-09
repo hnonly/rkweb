@@ -174,6 +174,25 @@ gcc 的软链（`/usr/bin/aarch64-linux-gnu-gcc`），`--check` 会把它认成"
 同样**不要复用旧的 idblock.bin**：树重编后 SPL 变了，旧 idblock 里的 SPL 就和新 FIT 对不上。
 所以 build.sh 每次打包都重新生成 idblock，保证 SPL 与 FIT 同批。
 
+## GitHub Actions 自动编译与发布
+
+`.github/workflows/build-all.yml` 会自动扫描 `board/<SoC>/<板子>/board.conf`：
+为每块板子开一个独立 job 跑 `./build.sh`（各自独立 checkout，避免板级文件互相覆盖），
+再把全部镜像汇总发布到本仓 Releases。
+
+触发方式：
+
+- push 到 `master` / `main`，或 push `v*` 标签
+- 在 Actions 页面手动 Run workflow（可指定 Release 标签）
+
+发布规则：
+
+- 分支 push / 手动触发 → 更新名为 `latest` 的 Release
+- 标签 push → 用该标签建 Release
+
+发布物包含每块板的 `<DIST>-rkweb-16m.img`、`<DIST>-uboot.img`，以及汇总的
+`ALL-SHA256SUMS.txt`。新增设备只需往 `board/` 下加目录，不用改 workflow。
+
 ## 来源与致谢
 
 - 灵感和参考来自：[RKdev](https://github.com/dqsq2e2/RKdev)

@@ -1,0 +1,164 @@
+name: 编译全部板子并发布镜像
+
+on:
+  push:
+    branches: [master, main]
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: '手动指定 Release 标签（留空用 latest）'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-all-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  discover:
+    name: 枚举已添加设备
+    runs-on: ubuntu-latest
+    outputs:
+      boards: ${{ steps.boards.outputs.boards }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 扫描 board/*/*/board.conf
+        id: boards
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          specs=()
+          for conf in board/*/*/board.conf; do
+            d="${conf%/board.conf}"
+            specs+=("${d#board/}")
+          done
+          specs=($(printf '%s\n' "${specs[@]}" | sort -u))
+          if [ ${#specs[@]} -eq 0 ]; then
+            echo "::error::没有找到任何 board/<SoC>/<板子>/board.conf"
+            exit 1
+          fi
+          printf '发现 %d 块板子:\n' "${#specs[@]}"
+          printf '  %s\n' "${specs[@]}"
+          json=$(printf '%s\n' "${specs[@]}" | python3 -c \
+            'import json,sys; print(json.dumps([l.strip() for l in sys.stdin if l.strip()]))')
+          echo "boards=$json" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: 编译 ${{ matrix.board }}
+    needs: discover
+    runs-on: ubuntu-22.04
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        board: ${{ fromJson(needs.discover.outputs.boards) }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 安装构建依赖
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential bc bison flex python3 python3-pip \
+            device-tree-compiler libssl-dev zlib1g-dev libelf-dev \
+            curl xz-utils file
+
+      - name: 缓存交叉工具链
+        uses: actions/cache@v4
+        with:
+          path: |
+            work/dist/*.tar.xz
+            work/prebuilts/gcc/linux-x86/aarch64
+          key: toolchain-${{ runner.os }}-${{ hashFiles('deps.lock') }}
+
+      - name: 编译并打包
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./build.sh "${{ matrix.board }}"
+          ( cd out && sha256sum *.img > SHA256SUMS.txt )
+          cat out/SHA256SUMS.txt
+
+      - name: 计算产物标识
+        id: art
+        shell: bash
+        run: |
+          set -euo pipefail
+          safe=$(printf '%s' '${{ matrix.board }}' | tr '/ ' '--')
+          echo "name=$safe" >> "$GITHUB_OUTPUT"
+
+      - name: 上传镜像
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.art.outputs.name }}
+          path: out/*.img
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: 上传校验和
+        uses: actions/upload-artifact@v4
+        with:
+          name: sha256-${{ steps.art.outputs.name }}
+          path: out/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 30
+
+  release:
+    name: 发布到 Releases
+    needs: [discover, build]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 下载全部产物
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+
+      - name: 汇总校验和并确定标签
+        id: meta
+        shell: bash
+        run: |
+          set -euo pipefail
+          # 把各板子的 SHA256SUMS 汇总成一个文件，路径带上板子名
+          : > dist/ALL-SHA256SUMS.txt
+          while IFS= read -r f; do
+            board=$(basename "$(dirname "$f")")
+            board=${board#sha256-}
+            sed "s|  |  ${board}/|" "$f" >> dist/ALL-SHA256SUMS.txt
+          done < <(find dist -name SHA256SUMS.txt | sort)
+          cat dist/ALL-SHA256SUMS.txt
+
+          if [ -n "${{ inputs.tag }}" ]; then
+            tag="${{ inputs.tag }}"
+          elif [ "${{ github.ref_type }}" = "tag" ]; then
+            tag="${{ github.ref_name }}"
+          else
+            tag="latest"
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          {
+            echo "## rkweb 自动构建镜像"
+            echo
+            echo "- 提交: \`${{ github.sha }}\`"
+            echo "- 板子: $(printf '%s' '${{ needs.discover.outputs.boards }}' | python3 -c 'import json,sys; print(", ".join(json.load(sys.stdin)))')"
+            echo "- 校验和见 \`ALL-SHA256SUMS.txt\`"
+          } > dist/RELEASE_NOTES.md
+
+      - name: 创建/更新 Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          target_commitish: ${{ github.sha }}
+          name: rkweb 镜像 ${{ steps.meta.outputs.tag }}
+          body_path: dist/RELEASE_NOTES.md
+          make_latest: true
+          files: |
+            dist/**/*.img
+            dist/ALL-SHA256SUMS.txt
