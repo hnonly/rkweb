@@ -74,6 +74,17 @@ RK3588 + LPDDR4 板，硬件特征：**2 个板载 GMAC + 5 个 PCIe = 6 网口 
 - `out/v521-rkweb-16m.img` —— maskrom 写 0x0
 - `out/v521-uboot.img` —— 写 0x800000，只换 U-Boot
 
+## 单独烧录 SPL（从 0x40 扇区）
+
+用 revtool 只更新 SPL/FIT、不动整包时，用下面的镜像从扇区 **0x40** 写入：
+
+- `out/v521-uboot-0x8000烧录.img` —— 由整包切掉前 0x8000 字节得到，文件开头
+  即 idblock（RKNS），FIT 在文件内 0x7F8000。
+- 从 0x40 扇区（字节 0x8000）写入后：idblock 落在 eMMC 0x8000，FIT 落在
+  0x800000（扇区 0x4000），与 SPL 的 `Trying fit image at 0x4000 sector` 一致。
+- revtool 地址填 `0x00000040`（单位扇区，1 扇区 = 512 B）。
+- 整包方式则写 `v521-rkweb-16m.img` 到 maskrom 0x0。
+
 ## 验证记录（2026-12-09）
 
 新源码 DTS 编译通过，最终 U-Boot DTB 约 101KB，验证：
@@ -95,6 +106,14 @@ RK3588 + LPDDR4 板，硬件特征：**2 个板载 GMAC + 5 个 PCIe = 6 网口 
   源码 DTS 用 label 后彻底解决。
 - **SPL `mmc_init -19`**：反编译 DTS 无 bootph 标记，SPL DTB 空壳。
   源码 DTS 由 `rk3588-u-boot.dtsi` 标准链自动补齐 bootph。
+- **SPL 跳到 U-Boot 后卡死（无 banner）**：FIT 里漏了 ATF。根因是
+  `arch/arm/mach-rockchip/decode_elf.py` 的 shebang 为 `#!/usr/bin/env python`，
+  而构建机（含 GitHub Actions ubuntu-22.04）只装 `python3`，导致 bl31.elf
+  解码失败、FIT 无 `atf-1` 节点；但 `fit_nodes.sh` 仍声明 `firmware = "atf-1"`，
+  SPL 报 `cannot find image node 'atf-1'` 后走直跳，U-Boot proper 缺 PSCI/EL2
+  环境即挂死。已将 shebang 改为 `python3`，重编后 FIT 含 atf-1/2/3，
+  U-Boot 正常启动。排查要点：`build.log` 里的
+  `/usr/bin/env: 'python': No such file or directory` 不可忽略。
 
 ## 注意
 
