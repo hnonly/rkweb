@@ -10,6 +10,7 @@ board/
       board.conf        板子的元信息（build.sh 读）
       files/            要覆盖进 U-Boot 树的文件，按树内路径摆放
     telpo-v15b/
+    v521/               Kenexs V521（6网口+NGFF，rock-5b 基础）
     x0/
     x10/
   rk3576/
@@ -47,6 +48,7 @@ TARGETS="mmc0 nvme0 scsi0 usb0"             # 本板可刷的目标（页面用�
 | rk3588/x10 | `rkdev-x10_defconfig` | `rk3588-toybrick-x10-over.dtsi`、`-u-boot.dtsi`、`rk3588-toybrick-x10.dts` |
 | rk3588/x0 | `rkdev-x0_defconfig` | `rk3588-toybrick-x0-over.dtsi`、`-u-boot.dtsi`、`rk3588-toybrick-x0.dts` |
 | rk3588/telpo-v15b | `rkdev-telpo-v15b_defconfig` | `rk3588-telpo-v15b-*.dtsi`、`rk3588-telpo-v15b.dts`、`-u-boot.dtsi` |
+| rk3588/v521 | `rkdev-v521_defconfig` | `rk3588-v521.dts`（源自 rock-5b）、`-over.dtsi`、`-u-boot.dtsi` |
 | rk3576/demo | `rk3576`（厂商 EVB） | `RK3576TRUST-nontee.ini`（非 TEE 的 TRUST ini）；dts 直接用树里的 `rk3576-evb.dts` |
 
 ## 加一块新板（同 SoC）

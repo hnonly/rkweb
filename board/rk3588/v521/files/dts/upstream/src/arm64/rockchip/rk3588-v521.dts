@@ -1,0 +1,27 @@
+// SPDX-License-Identifier: (GPL-2.0+ OR MIT)
+/*
+ * V521 (Kenexs, RK3588) device tree for U-Boot.
+ *
+ * Board identity only. SoC nodes (rk3588-base.dtsi) are pulled in later by
+ * arch/arm/dts/rk3588-u-boot.dtsi, so all node extensions live in the
+ * rk3588-v521-over.dtsi fragment (appended last via CONFIG_DEVICE_TREE_INCLUDES).
+ *
+ * Reference: 192.168.99.17:/vol2/ref3588 rk3588-rock-5b.dts series, closest match
+ * to the working DTB (92% node overlap). Hardware: 2 GMAC + 5 PCIe = 6 LAN + NGFF.
+ */
+
+/dts-v1/;
+
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/interrupt-controller/irq.h>
+#include <dt-bindings/pinctrl/rockchip.h>
+#include "rk3588.dtsi"
+
+/ {
+	model = "Kenexs V521 Board";
+	compatible = "kenexs,v521", "radxa,rock-5b", "rockchip,rk3588";
+
+	chosen {
+		stdout-path = "serial2:1500000n8";
+	};
+};
