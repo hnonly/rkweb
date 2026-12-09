@@ -1,0 +1,8 @@
+// SPDX-License-Identifier: (GPL-2.0+ OR MIT)
+/*
+ * V521: intentionally empty.
+ *
+ * 主 DTS 是用户可用 DTB 的完整反编译，所有硬件配置（2 GMAC + 5 PCIe +
+ * 6 网口 + NGFF）已在其中；rkdev-web 节点也已追加到主 DTS 末尾。
+ * 此文件仅为满足 CONFIG_DEVICE_TREE_INCLUDES 而保留。
+ */

@@ -2,7 +2,21 @@
 /*
  * V521 U-Boot glue.
  *
- * 主 DTS (rk3588-v521.dts) 是用户可用 DTB 的完整反编译，自带全部 SoC 节点，
- * 因此这里不能再 #include "rk3588-u-boot.dtsi"（会重复定义节点）。
- * 保留为空壳即可；rkdev-web 已追加到主 DTS。
+ * Pulls in the standard Rockchip U-Boot dtsi chain, which brings
+ * rk3588-base.dtsi and all the SPL bootph-* tags for MMC/CRU/pinctrl/UART.
+ * Board-specific peripheral overrides live in rk3588-v521-over.dtsi, which
+ * the build appends last via CONFIG_DEVICE_TREE_INCLUDES.
  */
+
+#include "rk3588-u-boot.dtsi"
+
+/ {
+	chosen {
+		u-boot,spl-boot-order = "same-as-spl", &sdhci, &sdmmc;
+	};
+};
+
+/* This build has no BL32: drop the optee node so nothing calls into TEE. */
+&{/firmware} {
+	/delete-node/ optee;
+};

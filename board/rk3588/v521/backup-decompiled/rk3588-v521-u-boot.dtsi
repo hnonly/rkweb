@@ -1,0 +1,102 @@
+// SPDX-License-Identifier: (GPL-2.0+ OR MIT)
+/*
+ * V521 U-Boot glue.
+ *
+ * 主 DTS (rk3588-v521.dts) 是从板上可用 DTB 反编译来的完整树，节点没有
+ * U-Boot 的 bootph-* 标记。SPL 阶段 FDTGREP 只保留带 bootph 的节点，
+ * 若不补标记，生成的 SPL DTB 会是空壳（无 MMC/CRU/pinctrl），
+ * SPL 会在 mmc_init 返回 -19 (ENODEV) 后卡死。
+ *
+ * 这里按 rk3588s-u-boot.dtsi 的标准清单，用 &{/path} 语法（反编译 DTS
+ * 无 label）给 SPL 必需节点补 bootph。不 include rk3588-u-boot.dtsi，
+ * 避免重复定义节点。
+ */
+
+/ {
+	chosen {
+		u-boot,spl-boot-order = "same-as-spl", &{/mmc@fe2c0000}, &{/mmc@fe2e0000};
+	};
+};
+
+/* 24MHz 晶振、CRU、GRF、IOC：时钟与寄存器访问 */
+&{/clock-1} {
+	bootph-all;
+	status = "okay";
+};
+
+&{/clock-controller@fd7c0000} {
+	bootph-pre-ram;
+	status = "okay";
+};
+
+&{/syscon@fd58c000} {
+	bootph-pre-ram;
+	status = "okay";
+};
+
+&{/syscon@fd5f0000} {
+	bootph-pre-ram;
+};
+
+&{/syscon@fd5b0000} {
+	bootph-pre-ram;
+};
+
+/* 调试串口 */
+&{/serial@feb50000} {
+	bootph-pre-ram;
+	status = "okay";
+	clock-frequency = <24000000>;
+};
+
+/* eMMC (sdhci) 与 SDMMC，SPL 从这两处找 U-Boot */
+&{/mmc@fe2c0000} {
+	bootph-pre-ram;
+	u-boot,spl-fifo-mode;
+};
+
+&{/mmc@fe2e0000} {
+	bootph-pre-ram;
+	u-boot,spl-fifo-mode;
+};
+
+/* pinctrl 容器 + eMMC/SDMMC 引脚状态 */
+&{/pinctrl} {
+	bootph-all;
+};
+
+&{/pinctrl/emmc/emmc-rstnout} {
+	bootph-all;
+};
+
+&{/pinctrl/emmc/emmc-bus8} {
+	bootph-all;
+};
+
+&{/pinctrl/emmc/emmc-clk} {
+	bootph-all;
+};
+
+&{/pinctrl/emmc/emmc-cmd} {
+	bootph-all;
+};
+
+&{/pinctrl/emmc/emmc-data-strobe} {
+	bootph-all;
+};
+
+&{/pinctrl/sdmmc/sdmmc-bus4} {
+	bootph-all;
+};
+
+&{/pinctrl/sdmmc/sdmmc-clk} {
+	bootph-all;
+};
+
+&{/pinctrl/sdmmc/sdmmc-cmd} {
+	bootph-all;
+};
+
+&{/pinctrl/sdmmc/sdmmc-det} {
+	bootph-all;
+};
