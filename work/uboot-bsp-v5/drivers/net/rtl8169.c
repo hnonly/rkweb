@@ -1084,11 +1084,54 @@ static int rtl8169_eth_probe(struct udevice *dev)
 					     0, 0,
 					     PCI_REGION_TYPE, PCI_REGION_MEM);
 
+	/*
+	 * V521 plug-any-port hardening:
+	 * Some RTL8125 cards retain a stale BAR (e.g. 0xfeb50000 from a prior
+	 * x86 host) which does not fall inside any of our PCI ranges, so
+	 * dm_pci_map_bar() returns 0. Probing with iobase=0 then aborts the
+	 * whole board (data abort at rtl8169_init_board). Re-run the PCI
+	 * autoconfig for this device to get a valid BAR; if that still fails,
+	 * fail this probe cleanly so eth_init() can move on to the next port.
+	 */
+	if (!priv->iobase) {
+		printf("rtl8169: %s stale BAR, reassigning\n", dev->name);
+		ret = dm_pciauto_config_device(dev);
+		if (!ret)
+			priv->iobase = (ulong)dm_pci_map_bar(dev,
+						     PCI_BASE_ADDRESS_0 + region * 4,
+						     0, 0,
+						     PCI_REGION_TYPE,
+						     PCI_REGION_MEM);
+		if (!priv->iobase) {
+			printf("rtl8169: %s no valid MMIO base, skipping\n",
+			       dev->name);
+			return -ENODEV;
+		}
+	}
+
 	debug("rtl8169: REALTEK RTL8169 @0x%lx\n", priv->iobase);
 	ret = rtl_init(priv->iobase, dev->name, plat->enetaddr);
 	if (ret < 0) {
 		printf(pr_fmt("failed to initialize card: %d\n"), ret);
 		return ret;
+	}
+
+	/*
+	 * V521 plug-any-port hardening: many RTL8125 cards have an empty
+	 * EEPROM, so rtl_init() reads an all-zero MAC and eth_post_probe()
+	 * rejects the device with -EINVAL ("No valid MAC address found").
+	 * Generate a deterministic locally-administered unicast MAC from the
+	 * device sequence so the card stays in the eth list.
+	 */
+	if (!is_valid_ethaddr(plat->enetaddr)) {
+		plat->enetaddr[0] = 0x02;	/* locally administered, unicast */
+		plat->enetaddr[1] = 0x15;
+		plat->enetaddr[2] = 0x01;
+		plat->enetaddr[3] = 0x00;
+		plat->enetaddr[4] = 0x41;
+		plat->enetaddr[5] = 0x40 + dev_seq(dev);
+		printf("rtl8169: %s using generated MAC %pM\n",
+		       dev->name, plat->enetaddr);
 	}
 
 	/*

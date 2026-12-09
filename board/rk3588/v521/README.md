@@ -133,8 +133,22 @@ V521 的 6 个网口 = 2 个板载 GMAC + 4 个 PCIe RTL8125/8169 网卡。刷�
 注意：rtl8169 驱动是全局单实例（`static tpc`），**同一时刻只有一个网口 active**。
 本方案是"插一根线用一个口"，符合该约束；不支持 6 口同时在线刷机。
 
-MAC 来源：PCIe 卡由 `rtl_init()` 从芯片 `MAC0` 寄存器读出；板载 GMAC 由
-`rkweb_seed_mac()` 按 eMMC CID 派生。每口 MAC 独立，不会冲突。
+MAC 来源：板载 GMAC 由 `rkweb_seed_mac()` 按 eMMC CID 派生。PCIe 卡优先由
+`rtl_init()` 从芯片 `MAC0` 寄存器读；但不少 RTL8125 卡 EEPROM 为空、读到全 0，
+会被 `eth_post_probe()` 以 `No valid MAC address found` 拒绝。驱动已加兜底：
+MAC 无效时按 `dev_seq` 生成稳定的本地管理单播 MAC（`02:15:01:00:41:4x`）。
+
+### 崩溃修复（2026-12-09，重要）
+
+首版开启 RTL8169 后实机崩溃重启。串口反解定位到
+`rtl8169_init_board():415` 的数据终止，调用链
+`do_dhcp → eth_init → eth_try_another → device_probe → rtl8169_eth_probe`。
+根因：部分 RTL8125 卡保留了前一台 x86 主机的残留 BAR（如 `0xfeb50000`），
+落在 PCI ranges 窗口之外，`dm_pci_map_bar()` 转换失败返回 0 → `iobase=0` →
+驱动用 0 地址访问芯片寄存器触发 data abort。驱动已在 `rtl8169_eth_probe()` 加
+双重保护：①BAR 映射失败时调用 `dm_pciauto_config_device()` 重新分配，仍失败则
+返回 `-ENODEV` 干净跳过（不崩溃）；②空 EEPROM 的卡生成稳定 MAC。这样即使某张
+PCIe 卡资源异常，也只跳过该卡，不影响其余网口和整机启动。
 
 ## 注意
 
