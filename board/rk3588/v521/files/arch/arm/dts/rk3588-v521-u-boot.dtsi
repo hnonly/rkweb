@@ -1,22 +1,8 @@
 // SPDX-License-Identifier: (GPL-2.0+ OR MIT)
 /*
- * V521 (Kenexs, RK3588) U-Boot glue.
+ * V521 U-Boot glue.
  *
- * 板型依据：192.168.99.17:/vol2/ref3588 内核树 rk3588-rock-5b.dts 系列，
- * 与用户可用 DTB (rk3588-v521.dts，节点 92% 一致) 最接近。
- * SoC base 节点由 rk3588-u-boot.dtsi 引入；板级网口/PCIe/rkdev-web
- * 全在 rk3588-v521-over.dtsi（CONFIG_DEVICE_TREE_INCLUDES 追加）。
+ * 主 DTS (rk3588-v521.dts) 是用户可用 DTB 的完整反编译，自带全部 SoC 节点，
+ * 因此这里不能再 #include "rk3588-u-boot.dtsi"（会重复定义节点）。
+ * 保留为空壳即可；rkdev-web 已追加到主 DTS。
  */
-
-#include "rk3588-u-boot.dtsi"
-
-/ {
-	chosen {
-		u-boot,spl-boot-order = "same-as-spl", &sdhci, &sdmmc;
-	};
-};
-
-/* 这个构建不带 BL32：别把 optee 节点带出去，否则会按 TEE 去调 SMC */
-&{/firmware} {
-	/delete-node/ optee;
-};
