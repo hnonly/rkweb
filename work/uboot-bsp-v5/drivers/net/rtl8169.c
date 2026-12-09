@@ -837,8 +837,27 @@ static int rtl8169_eth_start(struct udevice *dev)
 {
 	struct eth_pdata *plat = dev_get_plat(dev);
 	struct rtl8169_private *priv = dev_get_priv(dev);
+	int i;
 
 	rtl8169_common_start(dev, plat->enetaddr, priv->iobase);
+
+	/*
+	 * V521 plug-any-port support: rtl8169_common_start() sets the global
+	 * ioaddr to this card's MMIO base, so PHYstatus below reads this card.
+	 * Report -EAGAIN when there is no cable, so U-Boot's eth_init() rotation
+	 * (eth_try_another) skips this port and tries the next one.  Without
+	 * this, start() always returned 0 and rotation stopped at the first
+	 * PCIe card even with nothing plugged in.
+	 */
+	for (i = 0; i < 100; i++) {
+		if (RTL_R8(PHYstatus) & LinkStatus)
+			break;
+		udelay(20000);
+	}
+	if (!(RTL_R8(PHYstatus) & LinkStatus)) {
+		printf("rtl8169: %s no link\n", dev->name);
+		return -EAGAIN;
+	}
 
 	return 0;
 }

@@ -115,10 +115,29 @@ RK3588 + LPDDR4 板，硬件特征：**2 个板载 GMAC + 5 个 PCIe = 6 网口 
   U-Boot 正常启动。排查要点：`build.log` 里的
   `/usr/bin/env: 'python': No such file or directory` 不可忽略。
 
+## 刷机网口：6 口任选（插任意口都能进 rkweb）
+
+V521 的 6 个网口 = 2 个板载 GMAC + 4 个 PCIe RTL8125/8169 网卡。刷机阶段
+**插任意一根网线到任意一口都能进 rkweb**，实现依赖三点：
+
+1. defconfig 开启 `CONFIG_RTL8169=y`（U-Boot 自带 `rtl8169.c` 驱动，支持
+   PCI ID `10ec:8125/8169/8168/8167/8161`，覆盖本板 PCIe 网卡）。PCIe 网卡
+   因此进入 UCLASS_ETH，出现在 eth 列表里。
+2. `drivers/net/rtl8169.c` 的 `rtl8169_eth_start()` 增加 PHY link 检测：读
+   `PHYstatus` 的 `LinkStatus` 位，无网线返回 `-EAGAIN`。否则 `start()` 恒返回
+   0，U-Boot 设备轮换会停在第一个 PCIe 卡上，即使没插线。
+3. U-Boot 的 `eth_init()` 本身会遍历所有 eth 设备，逐个 `start()`，成功
+   （link up）即绑定，失败则 `eth_try_another()` 换下一个——这是轮换的基础，
+   无需改 rkweb。GMAC 侧没插线时 PHY 协商超时返回 `-110`，同样会被跳过。
+
+注意：rtl8169 驱动是全局单实例（`static tpc`），**同一时刻只有一个网口 active**。
+本方案是"插一根线用一个口"，符合该约束；不支持 6 口同时在线刷机。
+
+MAC 来源：PCIe 卡由 `rtl_init()` 从芯片 `MAC0` 寄存器读出；板载 GMAC 由
+`rkweb_seed_mac()` 按 eMMC CID 派生。每口 MAC 独立，不会冲突。
+
 ## 注意
 
-- rkweb 是 U-Boot 阶段刷机界面，**只驱动 2 个板载 GMAC**；另外 4 个 PCIe
-  网卡要进 Linux 才有驱动，刷机时网线请接板载 RJ45。
 - 备份里 `0.uboot.img` 是 Rockchip 通用 FIT；本板用本树重编的 16 MiB 布局。
 - 备份的 `5.rootfs.img` 有 15 GB，不入库；分区布局见 `PARTITIONS.md`。
 - 远端 recovery 方案（Linux + initramfs + CGI）与本仓 rkweb（U-Boot 内置 HTTP）
