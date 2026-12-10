@@ -123,12 +123,22 @@ V521 的 6 个网口 = 2 个板载 GMAC + 4 个 PCIe RTL8125/8169 网卡。刷�
 1. defconfig 开启 `CONFIG_RTL8169=y`（U-Boot 自带 `rtl8169.c` 驱动，支持
    PCI ID `10ec:8125/8169/8168/8167/8161`，覆盖本板 PCIe 网卡）。PCIe 网卡
    因此进入 UCLASS_ETH，出现在 eth 列表里。
-2. `drivers/net/rtl8169.c` 的 `rtl8169_eth_start()` 增加 PHY link 检测：读
-   `PHYstatus` 的 `LinkStatus` 位，无网线返回 `-EAGAIN`。否则 `start()` 恒返回
-   0，U-Boot 设备轮换会停在第一个 PCIe 卡上，即使没插线。
+2. `drivers/net/rtl8169.c` 的 `rtl8169_eth_start()` 增加 PHY link 检测：无网线
+   返回 `-EAGAIN`，让 U-Boot 轮换到下一口。否则 `start()` 恒返回 0，轮换会停在
+   第一张 PCIe 卡上。link 位**主源读 MDIO BMSR 的 bit2**（`PHY_STAT_REG=1`），
+   兼容原 OCP `PHYstatus`(0x6C bit1)；诊断打印 `BMSR=.../PHYstatus=...`。
+   原因：OCP PHYstatus 位在 RTL8125（2.5G）上不刷新，插着线也误报 no link，
+   导致六张卡全被跳过（`fa09e97e` 修正；此前的只读 PHYstatus 版本是 `7e70fd41`）。
 3. U-Boot 的 `eth_init()` 本身会遍历所有 eth 设备，逐个 `start()`，成功
    （link up）即绑定，失败则 `eth_try_another()` 换下一个——这是轮换的基础，
    无需改 rkweb。GMAC 侧没插线时 PHY 协商超时返回 `-110`，同样会被跳过。
+4. **板载 GMAC 的 PHY compatible 必须写明确 ID**（参考 `board/rk3588/dc-a588`）：
+   `rk3588-v521-over.dtsi` 两路 PHY 均用 `ethernet-phy-id001c.c916`（实板 PHY 是
+   RTL8211F，Linux dmesg 确认）。若写通用 `ethernet-phy-ieee802.3-c22`，U-Boot
+   靠 MDIO 探测 ID 会失败（`MDIO read didn't complete`）并退回 generic PHY，
+   而 RTL8211F 的 link 位在特殊寄存器 0x1a，generic 读 BMSR 看不到 → 自协商
+   TIMEOUT `-110`。写明确 ID 后 `phy_connect_phy_id()` 直接绑定 RTL8211F 专用
+   驱动（`fa09e97e` 修正）。
 
 注意：rtl8169 驱动是全局单实例（`static tpc`），**同一时刻只有一个网口 active**。
 本方案是"插一根线用一个口"，符合该约束；不支持 6 口同时在线刷机。
