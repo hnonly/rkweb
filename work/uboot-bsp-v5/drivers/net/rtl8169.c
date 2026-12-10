@@ -843,20 +843,34 @@ static int rtl8169_eth_start(struct udevice *dev)
 
 	/*
 	 * V521 plug-any-port support: rtl8169_common_start() sets the global
-	 * ioaddr to this card's MMIO base, so PHYstatus below reads this card.
-	 * Report -EAGAIN when there is no cable, so U-Boot's eth_init() rotation
-	 * (eth_try_another) skips this port and tries the next one.  Without
-	 * this, start() always returned 0 and rotation stopped at the first
-	 * PCIe card even with nothing plugged in.
+	 * ioaddr to this card's MMIO base and has already run MDIO
+	 * auto-negotiation (waiting for PHY_Auto_Nego_Comp in BMSR).  Report
+	 * -EAGAIN when there is no cable so U-Boot's eth_init() rotation
+	 * (eth_try_another) skips this port and tries the next one.
+	 *
+	 * Read the link bit from BMSR (MDIO register 1, bit 2) as the primary
+	 * source.  The legacy OCP PHYstatus bit (0x6C bit1) is not refreshed
+	 * on RTL8125 (2.5GbE) and reports "no link" even with a cable plugged
+	 * in -- that made every PCIe port get skipped.  Accept either source
+	 * as link-up; this matches how Linux' r8169 driver reads link state.
 	 */
+#define RTL8169_BMSR_LSTATUS	0x0004	/* BMSR link status (bit 2) */
 	for (i = 0; i < 100; i++) {
-		if (RTL_R8(PHYstatus) & LinkStatus)
+		int bmsr = mdio_read(PHY_STAT_REG);
+
+		if ((bmsr >= 0 && (bmsr & RTL8169_BMSR_LSTATUS)) ||
+		    (RTL_R8(PHYstatus) & LinkStatus))
 			break;
 		udelay(20000);
 	}
-	if (!(RTL_R8(PHYstatus) & LinkStatus)) {
-		printf("rtl8169: %s no link\n", dev->name);
-		return -EAGAIN;
+	{
+		int bmsr = mdio_read(PHY_STAT_REG);
+		if (!((bmsr >= 0 && (bmsr & RTL8169_BMSR_LSTATUS)) ||
+		      (RTL_R8(PHYstatus) & LinkStatus))) {
+			printf("rtl8169: %s no link (BMSR=0x%04x PHYstatus=0x%02x)\n",
+			       dev->name, bmsr, RTL_R8(PHYstatus));
+			return -EAGAIN;
+		}
 	}
 
 	return 0;

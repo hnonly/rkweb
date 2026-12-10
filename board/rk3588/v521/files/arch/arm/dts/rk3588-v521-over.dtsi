@@ -83,7 +83,12 @@
 &mdio0 {
 	bootph-all;
 	rgmii_phy0: ethernet-phy@1 {
-		compatible = "ethernet-phy-ieee802.3-c22";
+		/* RTL8211F: bind the dedicated U-Boot PHY driver directly.
+		 * A generic "ethernet-phy-ieee802.3-c22" makes U-Boot probe the
+		 * ID over MDIO; that probe fails ("MDIO read didn't complete")
+		 * and falls back to genphy, which reads BMSR and never sees the
+		 * RTL8211F link bit (it lives in register 0x1a) -> -110 timeout. */
+		compatible = "ethernet-phy-id001c.c916";
 		reg = <1>;
 	};
 };
@@ -107,7 +112,8 @@
 &mdio1 {
 	bootph-all;
 	rgmii_phy1: ethernet-phy@1 {
-		compatible = "ethernet-phy-ieee802.3-c22";
+		/* RTL8211F - see rgmii_phy0 comment above. */
+		compatible = "ethernet-phy-id001c.c916";
 		reg = <1>;
 	};
 };
