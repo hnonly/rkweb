@@ -87,6 +87,9 @@ struct rkweb_job {
 	ulong start_ms;
 	ulong io_ms;
 	u64 feeds;
+	/* 写 uboot 前备份的 GPT 头部，写完回写 */
+	bool keepgpt;
+	u8 *gptbak;
 	/* 本次作业显式指定的保留区间（优先于 DT 的保护区） */
 	int nskip;
 	u64 skip_off[RKWEB_SKIP_MAX];
@@ -123,14 +126,37 @@ struct rkweb {
 	ulong last_activity;
 	ulong poweroff_at;
 	ulong rx_bytes;
+	ulong rx_pkts;
+	ulong rx_poll;
 	ulong reboot_at;
 	int reboot_mode;	/* 0 = 普通重启, 1 = 重启到 Maskrom */
 	ulong boot_at;		/* 到点后按 boot_id 直接引导，不等重启 */
 	char boot_id[RKWEB_ID_LEN];
 };
 
+/* 分区导出：一次只驻留一个窗口，由 HTTP 层按需拉取 */
+struct rkweb_dump {
+	bool active;
+	struct blk_desc *desc;
+	u64 off;
+	u64 size;
+	u64 got;
+	u32 seq;
+	u32 win;
+	u32 len;
+	u32 pos;
+	u8 *buf;
+	/* 最近一次发送时的窗口/队列快照，供 /api/dumpstat 排查 */
+	u32 dbg_wnd;
+	u32 dbg_inflight;
+	u32 dbg_sndbuf;
+	u32 dbg_qlen;
+	u32 dbg_limit;
+};
+
 extern struct rkweb g_rkweb;
 extern struct rkweb_job g_job;
+extern struct rkweb_dump g_dump;
 
 /* rkandroid.c */
 int rkand_boot_linux(void);
@@ -148,12 +174,18 @@ extern const int rkdev_boot_nclasses;
 void rkweb_log(const char *fmt, ...);
 void rkweb_touch(void);
 int rkweb_serve(void);
+/* 开机网络魔术包：监听 UDP 广播 RKWEB1，收到返回 1 */
+int rkweb_magic_listen(ulong timeout_ms);
+/* 命中的启动项：web/mmc1/mmc0/usb/nvme/scsi；未命中返回 NULL */
+const char *rkweb_magic_command(void);
 
 /* rkweb_fb.c */
 void rkweb_fb_init(void);
 void rkweb_fb_off(void);
 void rkweb_fb_show(const char *title, const char *l1, const char *l2,
 		   const char *l3);
+void rkweb_fb_menu(const char *title, const char *const *items, int n,
+		   int sel, const char *hint);
 
 /* rkweb_target.c */
 void rkweb_target_scan(const char *only);
@@ -169,11 +201,19 @@ unsigned long rkweb_ram_mb(void);
 int rkweb_job_begin(int tgt, u64 offset, u64 size, bool preserve,
 		    const u8 *sha, bool verify);
 int rkweb_job_set_skip(const char *spec);
+/* 备份盘头 34 个扇区（MBR+GPT 主表），作业结束时回写 */
+int rkweb_job_keep_gpt(bool on);
 int rkweb_job_set_segments(const char *spec);
 int rkweb_job_push(const u8 *buf, u32 len);
 int rkweb_job_end(void);
 void rkweb_job_drop(void);
 int rkweb_job_json(char *buf, int len);
+
+/* rkweb_dump.c */
+bool rkweb_dump_busy(void);
+int rkweb_dump_start(struct blk_desc *desc, u64 off, u64 size);
+int rkweb_dump_next(u8 **buf, u32 *len);
+void rkweb_dump_stop(void);
 
 /* rkweb_http.c */
 int rkweb_http_bind(void);

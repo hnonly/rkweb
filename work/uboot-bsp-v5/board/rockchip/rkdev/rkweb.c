@@ -29,13 +29,25 @@
 #include <asm/global_data.h>
 #include <time.h>
 #include <sysreset.h>
+#include <lwip/err.h>
 #include <lwip/ip4_addr.h>
 #include <lwip/netif.h>
+#include <lwip/pbuf.h>
 #include <lwip/timeouts.h>
+#include <lwip/udp.h>
 #include <vsprintf.h>
 
 #include "rkweb.h"
 #include "rkweb_layout.h"
+
+/*
+ * SMDT MCU watchdog keep-alive.  On boards with the STM8S00K3 companion MCU
+ * (CONFIG_SMDT_MCU) the driver provides the strong symbol; everywhere else
+ * this weak no-op is used so long web-flash sessions do not fail to link.
+ */
+void __weak smdtmcu_feed(void) { }
+
+static ulong mcu_feed_at;
 
 struct rkweb g_rkweb;
 struct rkweb_job g_job;
@@ -460,6 +472,260 @@ static void rkweb_seed_mac(void)
 	}
 }
 
+
+/* ------------------------------------------------------------------ */
+/* 开机网络魔术包：Windows 端广播 "RKWEB1" 到 UDP 7777，设备开机时      */
+/* 加载网口 + DHCP，收到就进 web 刷机模式。可选 "RKWEB1:<mac>" 定向。   */
+/* ------------------------------------------------------------------ */
+
+#define RKWEB_MAGIC_PORT	7777
+#define RKWEB_MAGIC_PREFIX	"RKWEB1"
+
+static volatile int rkweb_magic_hit;
+static char rkweb_magic_cmd[16];	/* 归一化启动项 web/mmc1/mmc0/usb/nvme/scsi */
+static ip_addr_t rkweb_magic_from;
+static u16_t rkweb_magic_from_port;
+
+static int rkweb_magic_mac_match(const char *want)
+{
+	const char *cur = env_get("ethaddr");
+	int i;
+
+	if (!want || !*want)
+		return 1;
+	if (!cur || !*cur)
+		return 0;
+	for (i = 0; want[i] && cur[i]; i++) {
+		char a = want[i], b = cur[i];
+
+		if (a >= 'A' && a <= 'Z')
+			a += 32;
+		if (b >= 'A' && b <= 'Z')
+			b += 32;
+		if (a != b)
+			return 0;
+	}
+	return want[i] == 0 && cur[i] == 0;
+}
+
+/* 把 Windows 端命令词归一化成 rkdev 启动项 id；不认识返回 NULL */
+static const char *rkweb_magic_map_cmd(const char *cmd)
+{
+	if (!cmd || !*cmd)
+		return "web";
+	if (!strcmp(cmd, "web") || !strcmp(cmd, "flasher") ||
+	    !strcmp(cmd, "rkweb"))
+		return "web";
+	if (!strcmp(cmd, "tf") || !strcmp(cmd, "sd") ||
+	    !strcmp(cmd, "mmc1"))
+		return "mmc1";
+	if (!strcmp(cmd, "emmc") || !strcmp(cmd, "mmc") ||
+	    !strcmp(cmd, "mmc0"))
+		return "mmc0";
+	if (!strcmp(cmd, "usb"))
+		return "usb";
+	if (!strcmp(cmd, "nvme") || !strcmp(cmd, "pcie"))
+		return "nvme";
+	if (!strcmp(cmd, "sata") || !strcmp(cmd, "scsi"))
+		return "scsi";
+	return NULL;
+}
+
+const char *rkweb_magic_command(void)
+{
+	return rkweb_magic_cmd[0] ? rkweb_magic_cmd : NULL;
+}
+
+static void rkweb_magic_recv(void *arg, struct udp_pcb *pcb, struct pbuf *p,
+			     const ip_addr_t *addr, u16_t port)
+{
+	char buf[96];
+	char *cmd = NULL, *mac = NULL;
+	const char *id;
+	int n;
+
+	if (!p)
+		return;
+	n = p->len < (int)sizeof(buf) - 1 ? p->len : (int)sizeof(buf) - 1;
+	memcpy(buf, p->payload, n);
+	buf[n] = 0;
+	pbuf_free(p);
+
+	/*
+	 * 协议（UDP 7777，ASCII）：
+	 *   RKWEB1                 进 web 刷机（旧协议，兼容）
+	 *   RKWEB1:<mac>           定向到指定 MAC，进 web 刷机
+	 *   RKWEB2:<cmd>           按命令启动：web/tf/emmc/usb/nvme/sata
+	 *   RKWEB2:<cmd>:<mac>     同上，但只对指定 MAC 生效
+	 */
+	if (!strncmp(buf, "RKWEB2", 6) && (buf[6] == ':' || buf[6] == 0)) {
+		char *q = buf + 6;
+
+		if (*q == ':')
+			q++;
+		cmd = q;
+		{
+			char *c = strchr(cmd, ':');
+
+			if (c) {
+				*c = 0;
+				mac = c + 1;
+			}
+		}
+	} else if (!strncmp(buf, "RKWEB1", 6) &&
+		   (buf[6] == ':' || buf[6] == 0)) {
+		char *q = buf + 6;
+
+		if (*q == ':') {
+			char *suffix = q + 1;
+
+			/* 后缀是已知命令词就当命令，否则按 MAC 定向处理 */
+			if (rkweb_magic_map_cmd(suffix))
+				cmd = suffix;
+			else
+				mac = suffix;
+		} else {
+			cmd = "web";
+		}
+	} else {
+		return;
+	}
+
+	if (mac && *mac && !rkweb_magic_mac_match(mac))
+		return;
+
+	id = rkweb_magic_map_cmd(cmd);
+	if (!id)
+		return;
+
+	rkweb_magic_hit = 1;
+	strlcpy(rkweb_magic_cmd, id, sizeof(rkweb_magic_cmd));
+	ip_addr_copy(rkweb_magic_from, *addr);
+	rkweb_magic_from_port = port;
+
+	/* 回 ACK 让 Windows 端显示设备 IP 和命中的启动项；发不出不影响启动 */
+	{
+		char ack[64];
+		struct pbuf *q;
+		int len;
+
+		snprintf(ack, sizeof(ack), "RKWEB-ACK:%s:%s",
+			 ip4addr_ntoa(netif_ip4_addr(netif_default)), id);
+		len = strlen(ack);
+		q = pbuf_alloc(PBUF_TRANSPORT, len, PBUF_RAM);
+		if (q) {
+			memcpy(q->payload, ack, len);
+			udp_sendto(pcb, q, addr, port);
+			pbuf_free(q);
+		}
+	}
+}
+
+/*
+ * 开机监听前把网口地址准备好。
+ * 关键：即使 DHCP 失败 / 没插网线 / 没有 DHCP 服务器，也不能直接放弃——
+ * lwIP 的 ip4_input_accept() 要求 netif 有非 0.0.0.0 的地址才会收包，
+ * 而有限广播 255.255.255.255 只要 netif 带 BROADCAST 标志就会被接受。
+ * 所以拿不到真实 IP 时给一个链路本地地址 169.254.1.1/16 把协议栈拉起来，
+ * 广播包照样能收到；ACK 发不出去也不影响进入刷机，进去后 rkweb 会重新 DHCP。
+ */
+static void rkweb_magic_listen_ip(void)
+{
+	const char *dhcpenv = env_get("rkweb_dhcp");
+	const char *sip = env_get("rkweb_addr");
+
+	if (dhcpenv && *dhcpenv == '0' && sip && *sip) {
+		env_set("ipaddr", sip);
+		if (!env_get("netmask"))
+			env_set("netmask", "255.255.255.0");
+		printf("rkweb: magic listener static ip %s\n", sip);
+		return;
+	}
+
+	/*
+	 * 监听阶段不做阻塞 DHCP：UDP 广播监听不依赖本网段有效地址，
+	 * 先配链路本地兜底地址让 netif 有合法地址；命中后由
+	 * rkweb_serve() 重新按静态 / DHCP 取 IP。
+	 */
+	if (!env_get("ipaddr") || !strcmp(env_get("ipaddr"), "0.0.0.0"))
+		env_set("ipaddr", "169.254.1.1");
+	env_set("netmask", "255.255.0.0");
+}
+
+
+
+int rkweb_magic_listen(ulong timeout_ms)
+{
+	struct udevice *eth;
+	struct netif *netif;
+	struct udp_pcb *pcb;
+	ulong start;
+
+	if (timeout_ms < 1000)
+		timeout_ms = 1000;
+	if (timeout_ms > 30000)
+		timeout_ms = 30000;
+
+	rkweb_seed_mac();
+
+	eth = rkweb_eth_dev();
+	if (!eth) {
+		printf("rkweb: magic listener: no ethernet device\n");
+		return 0;
+	}
+
+	/* 无论有没有拿到 IP 都继续监听广播 */
+	rkweb_magic_listen_ip();
+
+	net_lwip_set_current();
+	netif = net_lwip_new_netif(eth);
+	if (!netif) {
+		printf("rkweb: magic listener: netif failed\n");
+		return 0;
+	}
+
+	pcb = udp_new();
+	if (!pcb) {
+		net_lwip_remove_netif(netif);
+		return 0;
+	}
+	if (udp_bind(pcb, IP_ADDR_ANY, RKWEB_MAGIC_PORT) != ERR_OK) {
+		printf("rkweb: magic listener: bind %d failed\n",
+		       RKWEB_MAGIC_PORT);
+		udp_remove(pcb);
+		net_lwip_remove_netif(netif);
+		return 0;
+	}
+	udp_recv(pcb, rkweb_magic_recv, NULL);
+
+	rkweb_fb_show("NETWORK BOOT",
+		      "Waiting for magic broadcast ...",
+		      ip4addr_ntoa(netif_ip4_addr(netif)),
+		      "Send RKWEB1 to UDP port 7777");
+
+	rkweb_magic_hit = 0;
+	rkweb_magic_cmd[0] = 0;
+	printf("rkweb: listening for magic broadcast on UDP %d (%lu ms)\n",
+	       RKWEB_MAGIC_PORT, timeout_ms);
+
+	start = get_timer(0);
+	while (!rkweb_magic_hit && get_timer(start) < timeout_ms) {
+		net_lwip_rx(eth, netif);
+		sys_check_timeouts();
+		mdelay(2);
+	}
+
+	if (rkweb_magic_hit)
+		printf("rkweb: magic packet from %s:%u -> %s\n",
+	       ip4addr_ntoa(&rkweb_magic_from),
+	       rkweb_magic_from_port,
+	       rkweb_magic_cmd[0] ? rkweb_magic_cmd : "web");
+
+	udp_remove(pcb);
+	net_lwip_remove_netif(netif);
+	return rkweb_magic_hit;
+}
+
 int rkweb_serve(void)
 {
 	struct rkweb *w = &g_rkweb;
@@ -482,12 +748,12 @@ int rkweb_serve(void)
 	 */
 	{
 		/*
-		 * rkweb_prescan=mmc：进页面时只枚举 eMMC/TF，跳过 pci enum 和
+		 * 未设置或 rkweb_prescan=mmc：进页面时只枚举 eMMC/TF，跳过 pci enum 和
 		 * usb reset 那段等待；要 U 盘/NVMe/SATA 时网页上点“重新扫描设备”。
 		 */
 		const char *ps = env_get("rkweb_prescan");
 
-		rkweb_target_scan((ps && !strcmp(ps, "mmc")) ? "mmc" : NULL);
+		rkweb_target_scan((!ps || !strcmp(ps, "mmc")) ? "mmc" : NULL);
 	}
 	/* usb reset 结束时 phy 会关 VBUS，扫完再拉一次 */
 	rkweb_usb_vbus_refresh();
@@ -589,11 +855,23 @@ int rkweb_serve(void)
 
 	w->running = true;
 	start = get_timer(0);
+	mcu_feed_at = start;
 	rkweb_touch();
 	printf("rkweb: ready at http://%s/  (Ctrl+C to leave)\n", w->ip);
 
 	while (1) {
 		int rx = net_lwip_rx(w->eth, w->netif);
+
+		w->rx_poll++;
+		if (rx > 0)
+			w->rx_pkts += (ulong)rx;
+
+		/* Keep the SMDT companion-MCU watchdog fed while serving.
+		 * ~1s cadence is well inside the 5s vendor feed interval. */
+		if (get_timer(mcu_feed_at) >= 1000) {
+			smdtmcu_feed();
+			mcu_feed_at = get_timer(0);
+		}
 
 		sys_check_timeouts();
 		rkweb_http_poll();
