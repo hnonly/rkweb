@@ -53,6 +53,7 @@ jobs:
     name: 编译 ${{ matrix.board }}
     needs: discover
     runs-on: ubuntu-22.04
+    timeout-minutes: 150
     strategy:
       fail-fast: false
       max-parallel: 4
@@ -79,6 +80,7 @@ jobs:
 
       - name: 编译并打包
         shell: bash
+        timeout-minutes: 130
         run: |
           set -euo pipefail
           ./build.sh "${{ matrix.board }}"
@@ -92,6 +94,22 @@ jobs:
           set -euo pipefail
           safe=$(printf '%s' '${{ matrix.board }}' | tr '/ ' '--')
           echo "name=$safe" >> "$GITHUB_OUTPUT"
+
+      - name: 汇总构建结果
+        if: always()
+        shell: bash
+        run: |
+          {
+            echo "### ${{ matrix.board }}"
+            if [ -f out/SHA256SUMS.txt ]; then
+              echo '✅ 编译成功，产物：'
+              echo '```'
+              cat out/SHA256SUMS.txt
+              echo '```'
+            else
+              echo '❌ 编译失败，查看该 job 日志'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: 上传镜像
         uses: actions/upload-artifact@v4
@@ -143,9 +161,12 @@ jobs:
             tag="latest"
           fi
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          stamp=$(TZ=Asia/Shanghai date '+%Y-%m-%d %H:%M')
+          echo "stamp=$stamp" >> "$GITHUB_OUTPUT"
           {
             echo "## rkweb 自动构建镜像"
             echo
+            echo "- 构建: $stamp (北京时间)"
             echo "- 提交: \`${{ github.sha }}\`"
             echo "- 板子: $(printf '%s' '${{ needs.discover.outputs.boards }}' | python3 -c 'import json,sys; print(", ".join(json.load(sys.stdin)))')"
             echo "- 校验和见 \`ALL-SHA256SUMS.txt\`"
@@ -156,7 +177,7 @@ jobs:
         with:
           tag_name: ${{ steps.meta.outputs.tag }}
           target_commitish: ${{ github.sha }}
-          name: rkweb 镜像 ${{ steps.meta.outputs.tag }}
+          name: rkweb 镜像 ${{ steps.meta.outputs.tag }} (${{ steps.meta.outputs.stamp }})
           body_path: dist/RELEASE_NOTES.md
           make_latest: true
           files: |
